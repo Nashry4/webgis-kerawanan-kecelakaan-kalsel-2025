@@ -4,11 +4,11 @@ WebGIS yang menampilkan persebaran kecelakaan lalu lintas di 13 kabupaten/kota d
 
 ## Preview
 
-![Peta Tematik](images/peta_rawan_kecelakaan_kalsel.png)
+![Peta Tematik](image/peta_rawan_kecelakaan_kalsel.png)
 
-![Tampilan WebGIS](images/dashboard.png)
+![Tampilan WebGIS](image/dashboard.png)
 
-![Tampilan Pop-up](images/pop-up.png)
+![Tampilan Pop-up](image/pop-up.png)
 
 ## Tujuan
 
