@@ -1,0 +1,404 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#10223f" />
+    <title>
+      Pemetaan Daerah Rawan Kecelakaan Lalu Lintas Kalimantan Selatan
+    </title>
+    <link
+      rel="stylesheet"
+      href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body data-view="peta">
+    <header>
+      <div class="logo">
+        <svg
+          width="24"
+          height="24"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="#fff"
+          stroke-width="2"
+        >
+          <path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" />
+          <circle cx="12" cy="10" r="2.5" />
+        </svg>
+      </div>
+      <div>
+        <h1>Pemetaan Daerah Rawan Kecelakaan Lalu Lintas</h1>
+        <p>di Provinsi Kalimantan Selatan Berbasis WebGIS</p>
+      </div>
+      <div class="tahun">Tahun<b>2025</b></div>
+    </header>
+    <main>
+      <div id="map"></div>
+      <aside>
+        <div class="tabs">
+          <button class="on" data-tab="ringkasan">Ringkasan</button>
+          <button data-tab="data">Data Kabupaten/Kota</button>
+        </div>
+        <div class="body" id="tab-ringkasan">
+          <div class="card big">
+            <div class="lbl">Total Kecelakaan Lalu Lintas (2025)</div>
+            <div class="num" id="tot">–</div>
+            <div class="sub" id="totKorban"></div>
+          </div>
+          <div class="grid3" id="kartu"></div>
+          <div class="card">
+            <div class="ttl">Sebaran Tingkat Kerawanan</div>
+            <div class="chips" id="chips"></div>
+          </div>
+          <div class="card">
+            <div class="ttl">
+              <span>Grafik per Kabupaten/Kota</span
+              ><select id="metrik"></select>
+            </div>
+            <div id="chart"></div>
+            <div class="note">
+              Warna batang mengikuti kelas kerawanan. Klik batang untuk menuju
+              wilayah.
+            </div>
+          </div>
+        </div>
+        <div class="body" id="tab-data" hidden>
+          <div class="card" style="padding: 0; overflow: auto" id="tabel"></div>
+        </div>
+        <div class="foot">
+          Sumber: BIG (batas wilayah), Pusiknas Polri (data kecelakaan), ©
+          OpenStreetMap contributors (jaringan jalan). Klasifikasi: Natural
+          Breaks (Jenks), 3 kelas.
+        </div>
+      </aside>
+    </main>
+    <nav class="mnav">
+      <button class="on" data-view="peta"><span>🗺️</span>Peta</button>
+      <button data-view="ringkasan"><span>📊</span>Ringkasan</button>
+      <button data-view="data"><span>📋</span>Data</button>
+    </nav>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+    <script src="data_wilayah.js"></script>
+    <script src="data_jalan.js"></script>
+    <script>
+      const FILE_WILAYAH = "kerawanan_kalsel.geojson",
+        FILE_JALAN = "jalan_kalsel.geojson";
+      const WARNA = { Rendah: "#ffffb2", Sedang: "#fd8d3c", Tinggi: "#bd0026" };
+      const RENTANG = { Rendah: "30–47", Sedang: "48–78", Tinggi: "79–102" };
+      const KELAS = ["Tinggi", "Sedang", "Rendah"];
+      const METRIK = {
+        Jumlah_Kejadian: "Jumlah kejadian",
+        Jumlah_Korban: "Jumlah korban",
+        Meninggal_Dunia: "Meninggal dunia",
+        Luka_Berat: "Luka berat",
+        Luka_Ringan: "Luka ringan",
+      };
+      const fmt = (n) => Number(n).toLocaleString("id-ID");
+      const $ = (id) => document.getElementById(id);
+      const mobil = () => window.matchMedia("(max-width: 900px)").matches;
+      const ambilData = (file, v) =>
+        window[v]
+          ? Promise.resolve(window[v])
+          : fetch(file).then((r) => {
+              if (!r.ok) throw new Error(r.status);
+              return r.json();
+            });
+
+      let fitur = [],
+        layerWil,
+        batas,
+        pilihan = null,
+        metrik = "Jumlah_Kejadian",
+        urut = { k: "Jumlah_Kejadian", desc: true };
+      const layerByName = {};
+
+      const map = L.map("map", { zoomControl: false }).setView(
+        [-2.9, 115.3],
+        8,
+      );
+      map.createPane("jalan").style.zIndex = 450;
+      const osm = L.tileLayer(
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        {
+          maxZoom: 18,
+          attribution:
+            '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
+        },
+      ).addTo(map);
+
+      const cari = L.control({ position: "topleft" });
+      cari.onAdd = () => {
+        const d = L.DomUtil.create("div", "ctl cari");
+        d.innerHTML =
+          '🔍 <input id="q" list="daftar" placeholder="Cari kabupaten/kota..."><datalist id="daftar"></datalist>';
+        L.DomEvent.disableClickPropagation(d);
+        return d;
+      };
+      cari.addTo(map);
+      L.control.zoom({ position: "topleft" }).addTo(map);
+      const reset = L.control({ position: "topleft" });
+      reset.onAdd = () => {
+        const d = L.DomUtil.create("div", "leaflet-bar");
+        d.innerHTML =
+          '<a href="#" title="Tampilan awal" style="font-size:18px">⌖</a>';
+        d.onclick = (e) => {
+          e.preventDefault();
+          pilihan = null;
+          if (layerWil) {
+            layerWil.setStyle(gaya);
+            renderAll();
+            map.fitBounds(batas, { padding: [20, 20] });
+          }
+        };
+        L.DomEvent.disableClickPropagation(d);
+        return d;
+      };
+      reset.addTo(map);
+      const kontrol = L.control
+        .layers(null, {}, { collapsed: true, position: "topleft" })
+        .addTo(map);
+      L.control.scale({ imperial: false, position: "bottomleft" }).addTo(map);
+
+      const legenda = L.control({ position: "topright" });
+      legenda.onAdd = () => {
+        const d = L.DomUtil.create("div", "ctl legenda");
+        d.innerHTML =
+          '<h4 class="lg-judul">Legenda <span>▾</span></h4><div class="isi"><div class="sec" style="margin-top:0">Tingkat Kerawanan</div>' +
+          KELAS.map(
+            (k) =>
+              `<div><span class="dot" style="background:${WARNA[k]}"></span> ${k} (${RENTANG[k]} kejadian)</div>`,
+          ).join("") +
+          '<div id="lgJalan" hidden><div class="sec">Jaringan Jalan</div><div><span class="ln" style="border-color:#111"></span>Jalan Nasional</div><div><span class="ln" style="border-color:#555;border-top-width:2px"></span>Jalan Arteri</div></div>' +
+          '<div class="sec">Batas Administrasi</div><div><span class="ln" style="border-color:#444;border-top-width:1px"></span>Batas Kabupaten/Kota</div></div>';
+        return d;
+      };
+      legenda.addTo(map);
+      const lgEl = legenda.getContainer();
+      L.DomEvent.disableClickPropagation(lgEl);
+      lgEl.querySelector(".lg-judul").onclick = () =>
+        lgEl.classList.toggle("tutup");
+      if (mobil()) lgEl.classList.add("tutup");
+      const utara = L.control({ position: "bottomright" });
+      utara.onAdd = () => {
+        const d = L.DomUtil.create("div", "ctl");
+        d.style.textAlign = "center";
+        d.innerHTML =
+          '<b style="font-size:12px">N</b><br><svg width="22" height="26" viewBox="0 0 22 26"><path d="M11 1 L20 24 L11 18 L2 24 Z" fill="#111"/></svg>';
+        return d;
+      };
+      utara.addTo(map);
+
+      const gaya = (f) => {
+        const s = f.properties.NAMOBJ === pilihan;
+        return {
+          fillColor: WARNA[f.properties.Kelas_Kerawanan] || "#ccc",
+          weight: s ? 3 : 1,
+          color: s ? "#0b1b34" : "#444",
+          fillOpacity: 0.85,
+        };
+      };
+      const popup = (
+        p,
+      ) => `<b style="font-size:14px">${p.NAMOBJ}</b><br><span class="pill" style="background:${WARNA[p.Kelas_Kerawanan]}">Kerawanan ${p.Kelas_Kerawanan}</span>
+<table style="margin-top:6px;font-size:13px"><tr><td>Jumlah kejadian</td><td><b>${fmt(p.Jumlah_Kejadian)}</b></td></tr><tr><td>Jumlah korban</td><td><b>${fmt(p.Jumlah_Korban)}</b></td></tr><tr><td>Meninggal dunia</td><td><b>${fmt(p.Meninggal_Dunia)}</b></td></tr><tr><td>Luka berat</td><td><b>${fmt(p.Luka_Berat)}</b></td></tr><tr><td>Luka ringan</td><td><b>${fmt(p.Luka_Ringan)}</b></td></tr></table>`;
+
+      const jml = (k) => fitur.reduce((s, p) => s + Number(p[k] || 0), 0);
+      function renderRingkasan() {
+        $("tot").textContent = fmt(jml("Jumlah_Kejadian"));
+        $("totKorban").innerHTML =
+          `Total korban: <b>${fmt(jml("Jumlah_Korban"))}</b> orang di ${fitur.length} kabupaten/kota`;
+        $("kartu").innerHTML = [
+          ["Meninggal dunia", "Meninggal_Dunia"],
+          ["Luka berat", "Luka_Berat"],
+          ["Luka ringan", "Luka_Ringan"],
+        ]
+          .map(
+            ([n, k]) =>
+              `<div class="card"><div class="k">${n}</div><div class="v">${fmt(jml(k))}</div></div>`,
+          )
+          .join("");
+        $("chips").innerHTML = KELAS.map(
+          (k) =>
+            `<div class="chip"><span class="dot" style="background:${WARNA[k]}"></span>${k}: <b>${fitur.filter((p) => p.Kelas_Kerawanan === k).length}</b> wilayah</div>`,
+        ).join("");
+      }
+      function renderChart() {
+        const d = [...fitur].sort((a, b) => b[metrik] - a[metrik]),
+          mx = d[0][metrik] || 1;
+        $("chart").innerHTML = d
+          .map(
+            (p) =>
+              `<div class="bar${p.NAMOBJ === pilihan ? " on" : ""}" data-n="${p.NAMOBJ}"><span>${p.NAMOBJ}</span><span class="tr"><i style="width:${(p[metrik] / mx) * 100}%;background:${WARNA[p.Kelas_Kerawanan]}"></i></span><b>${fmt(p[metrik])}</b></div>`,
+          )
+          .join("");
+      }
+      function renderTabel() {
+        const d = [...fitur].sort((a, b) => {
+          const x = a[urut.k],
+            y = b[urut.k];
+          const r = typeof x === "string" ? x.localeCompare(y) : x - y;
+          return urut.desc ? -r : r;
+        });
+        const kol = [
+          ["NAMOBJ", "Wilayah"],
+          ["Jumlah_Kejadian", "Kejadian"],
+          ["Jumlah_Korban", "Korban"],
+          ["Meninggal_Dunia", "MD"],
+          ["Luka_Berat", "LB"],
+          ["Luka_Ringan", "LR"],
+          ["Kelas_Kerawanan", "Kelas"],
+        ];
+        $("tabel").innerHTML =
+          "<table><thead><tr>" +
+          kol
+            .map(
+              ([k, n]) =>
+                `<th data-k="${k}" title="${METRIK[k] || n}">${n}${urut.k === k ? (urut.desc ? " ▼" : " ▲") : ""}</th>`,
+            )
+            .join("") +
+          "</tr></thead><tbody>" +
+          d
+            .map(
+              (p) =>
+                `<tr data-n="${p.NAMOBJ}" class="${p.NAMOBJ === pilihan ? "on" : ""}"><td>${p.NAMOBJ}</td><td>${fmt(p.Jumlah_Kejadian)}</td><td>${fmt(p.Jumlah_Korban)}</td><td>${fmt(p.Meninggal_Dunia)}</td><td>${fmt(p.Luka_Berat)}</td><td>${fmt(p.Luka_Ringan)}</td><td><span class="pill" style="background:${WARNA[p.Kelas_Kerawanan]}">${p.Kelas_Kerawanan}</span></td></tr>`,
+            )
+            .join("") +
+          `</tbody><tfoot><tr><td>Total</td><td>${fmt(jml("Jumlah_Kejadian"))}</td><td>${fmt(jml("Jumlah_Korban"))}</td><td>${fmt(jml("Meninggal_Dunia"))}</td><td>${fmt(jml("Luka_Berat"))}</td><td>${fmt(jml("Luka_Ringan"))}</td><td></td></tr></tfoot></table>
+   <div class="note" style="padding:6px 8px">MD = meninggal dunia, LB = luka berat, LR = luka ringan. Klik judul kolom untuk mengurutkan.</div>`;
+      }
+      const renderAll = () => {
+        renderChart();
+        renderTabel();
+      };
+
+      function pilih(n, zoom) {
+        pilihan = n;
+        const l = layerByName[n];
+        layerWil.setStyle(gaya);
+        renderAll();
+        if (zoom) {
+          if (mobil()) tampil("peta");
+          map.fitBounds(l.getBounds(), { maxZoom: 10, padding: [40, 40] });
+          l.openPopup();
+        }
+      }
+
+      function tampil(v) {
+        document.body.dataset.view = v;
+        document
+          .querySelectorAll(".mnav button")
+          .forEach((b) => b.classList.toggle("on", b.dataset.view === v));
+        if (v === "peta") {
+          map.invalidateSize();
+          return;
+        }
+        $("tab-ringkasan").hidden = v !== "ringkasan";
+        $("tab-data").hidden = v !== "data";
+        document
+          .querySelectorAll(".tabs button")
+          .forEach((b) => b.classList.toggle("on", b.dataset.tab === v));
+      }
+      document
+        .querySelectorAll(".tabs button")
+        .forEach((b) => (b.onclick = () => tampil(b.dataset.tab)));
+      document
+        .querySelectorAll(".mnav button")
+        .forEach((b) => (b.onclick = () => tampil(b.dataset.view)));
+      $("metrik").innerHTML = Object.entries(METRIK)
+        .map(([k, n]) => `<option value="${k}">${n}</option>`)
+        .join("");
+      $("metrik").onchange = (e) => {
+        metrik = e.target.value;
+        renderChart();
+      };
+      $("chart").onclick = (e) => {
+        const b = e.target.closest(".bar");
+        if (b) pilih(b.dataset.n, true);
+      };
+      $("tabel").onclick = (e) => {
+        const th = e.target.closest("th");
+        if (th) {
+          urut = {
+            k: th.dataset.k,
+            desc: urut.k === th.dataset.k ? !urut.desc : true,
+          };
+          return renderTabel();
+        }
+        const tr = e.target.closest("tbody tr");
+        if (tr) pilih(tr.dataset.n, true);
+      };
+
+      function tampilkanError(m) {
+        const e = document.createElement("div");
+        e.className = "error";
+        e.innerHTML = m;
+        document.body.appendChild(e);
+      }
+
+      ambilData(FILE_WILAYAH, "DATA_WILAYAH")
+        .then((data) => {
+          fitur = data.features.map((f) => f.properties);
+          layerWil = L.geoJSON(data, {
+            style: gaya,
+            onEachFeature: (f, l) => {
+              const p = f.properties;
+              layerByName[p.NAMOBJ] = l;
+              l.bindPopup(popup(p));
+              l.bindTooltip(p.NAMOBJ, { sticky: true });
+              l.on({
+                mouseover: (e) =>
+                  e.target.setStyle({ weight: 3, color: "#0b1b34" }),
+                mouseout: (e) => layerWil.resetStyle(e.target),
+                click: () => pilih(p.NAMOBJ, false),
+              });
+            },
+          }).addTo(map);
+          kontrol.addOverlay(layerWil, "Kerawanan per kabupaten/kota");
+          batas = layerWil.getBounds();
+          map.fitBounds(batas, { padding: [20, 20] });
+          $("daftar").innerHTML = fitur
+            .map((p) => `<option value="${p.NAMOBJ}">`)
+            .join("");
+          const q = $("q");
+          q.onchange = () => {
+            const v = q.value.trim().toLowerCase();
+            const p =
+              fitur.find((x) => x.NAMOBJ.toLowerCase() === v) ||
+              fitur.find((x) => x.NAMOBJ.toLowerCase().includes(v));
+            if (p && v) pilih(p.NAMOBJ, true);
+          };
+          renderRingkasan();
+          renderAll();
+          muatJalan();
+        })
+        .catch(() =>
+          tampilkanError(
+            `Data wilayah tidak dapat dimuat. Pastikan <b>${FILE_WILAYAH}</b> atau <b>data_wilayah.js</b> ada satu folder dengan halaman ini. Jika memakai file .geojson, buka lewat server lokal; jika memakai data_wilayah.js, cukup klik dua kali.`,
+          ),
+        );
+
+      function muatJalan() {
+        ambilData(FILE_JALAN, "DATA_JALAN")
+          .then((data) => {
+            const j = L.geoJSON(data, {
+              pane: "jalan",
+              interactive: false,
+              style: (f) =>
+                f.properties.highway === "trunk"
+                  ? { color: "#111", weight: 2.4, opacity: 0.85 }
+                  : { color: "#555", weight: 1.4, opacity: 0.8 },
+            });
+            kontrol.addOverlay(j, "Jaringan jalan");
+            $("lgJalan").hidden = false;
+          })
+          .catch(() => {});
+      }
+    </script>
+  </body>
+</html>
